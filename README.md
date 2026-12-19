@@ -15,7 +15,7 @@ A lightweight, daemonless SquashFS package manager written in Rust.
 
 ## Features
 
-- **Zero background daemons:** No resident service (`snapd`) or `systemd` required—packages mount on first run via `squashfuse` and stay mounted until shutdown.
+- **Zero background daemons:** No resident service (`snapd` or `systemd`) required—packages mount on first run via `squashfuse` and stay mounted until shutdown.
 - **Rootless by default:** Mounts in user space without `root` privileges. Packages that genuinely need elevated permissions can enforce `require_root = true` in `sqpkg.toml`.
 - **Ephemeral `try` mode:** Run any `.sqpkg` or `.snap` inside an isolated temporary `HOME` and mountpoint (`sqpkg try`) that cleans itself up completely on exit.
 - **Clean upgrades (`update`):** Automatically unmounts and deletes previous revisions so old versions never eat up disk space.
