@@ -1,0 +1,2 @@
+# squashpkg
+Snap but better.
