@@ -1,0 +1,22 @@
+[package]
+name = "squashpkg"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "A lightweight, daemonless SquashFS package manager written in Rust"
+
+[[bin]]
+name = "sqpkg"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
