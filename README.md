@@ -1,6 +1,6 @@
 # SquashPKG (`sqpkg`)
 
-A lightweight, daemonless SquashFS package manager written in Rust (`edition = "2024"`).
+A lightweight, daemonless SquashFS package manager written in Rust.
 
 `SquashPKG` takes the best parts of immutable SquashFS application bundles—compressed single-file packages, read-only user-space FUSE mounting, and clean ephemeral sandboxes—without background daemons, `systemd` dependencies, `/dev/loop*` clutter, or propietary stores.
 
