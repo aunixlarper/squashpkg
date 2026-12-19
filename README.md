@@ -2,7 +2,7 @@
 
 A lightweight, daemonless SquashFS package manager written in Rust.
 
-`SquashPKG` takes the best parts of immutable SquashFS application bundles—compressed single-file packages, read-only user-space FUSE mounting, and clean ephemeral sandboxes—without background daemons, `systemd` dependencies, `/dev/loop*` clutter, or propietary stores.
+`SquashPKG` takes the best parts of immutable SquashFS application bundles—compressed single-file packages, read-only user-space FUSE mounting, and clean HOME isolation on our try command without background daemons, `systemd` dependencies, `/dev/loop*` clutter, or propietary stores.
 
 ```text
 ~/.sqpkg/
@@ -27,9 +27,9 @@ A lightweight, daemonless SquashFS package manager written in Rust.
 Place a `sqpkg.toml` at the root of your application directory before running `sqpkg pack`:
 
 ```toml
-name = "myapp"
+name = "mypkg"
 version = "0.1.0"
-exec = "bin/myapp"
+exec = "bin/mypkg"
 require_root = false
 bundle_libs = true
 host_deps = []
@@ -62,19 +62,19 @@ sqpkg doctor
 ### 2. Pack & Install Your Own App
 
 ```sh
-mkdir -p /tmp/vse-pkg/bin
-cp /usr/local/bin/vse /tmp/vse-pkg/bin/vse
+mkdir -p /tmp/my-pkg/bin
+cp /usr/local/bin/pkg /tmp/my-pkg/bin/pkg
 
-cat <<'EOF' > /tmp/vse-pkg/sqpkg.toml
-name = "myapp"
+cat <<'EOF' > /tmp/my-pkg/sqpkg.toml
+name = "mypkg"
 version = "0.1.0"
-exec = "bin/myapp"
+exec = "bin/mypkg"
 require_root = false
 EOF
 
-sqpkg pack /tmp/vse-pkg /tmp/vse-0.1.0.sqpkg
-sqpkg try /tmp/vse-0.1.0.sqpkg /tmp/test.txt
-sqpkg install /tmp/vse-0.1.0.sqpkg
+sqpkg pack /tmp/my-pkg /tmp/my-pkg-0.1.0.sqpkg
+sqpkg try /tmp/my-pkg-0.1.0.sqpkg /tmp/test.txt
+sqpkg install /tmp/my-pkg-0.1.0.sqpkg
 ```
 
 ### 3. Optional Remote Repository (`~/.sqpkg/config.toml`)
