@@ -18,6 +18,8 @@ struct PkgMeta {
     #[serde(default)]
     bundle_libs: bool,
     #[serde(default)]
+    gui: bool,
+    #[serde(default)]
     host_deps: Vec<String>,
 }
 
@@ -237,8 +239,10 @@ fn unmount_sqpkg(mountpoint: &Path) {
 fn parse_snap_yaml(yaml: &str) -> io::Result<PkgMeta> {
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
-    let mut exec: Option<String> = None;
+    let mut primary_exec: Option<String> = None;
+    let mut fallback_exec: Option<String> = None;
     let mut in_apps = false;
+    let mut current_app_block = String::new();
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
@@ -248,6 +252,7 @@ fn parse_snap_yaml(yaml: &str) -> io::Result<PkgMeta> {
         let indent = raw_line.len() - raw_line.trim_start().len();
         if indent == 0 {
             in_apps = trimmed == "apps:";
+            current_app_block.clear();
             if let Some((k, v)) = trimmed.split_once(':') {
                 let val = v.trim().trim_matches(|c| c == '\'' || c == '"');
                 match k.trim() {
@@ -256,27 +261,35 @@ fn parse_snap_yaml(yaml: &str) -> io::Result<PkgMeta> {
                     _ => {}
                 }
             }
-        } else if in_apps
-            && exec.is_none()
-            && let Some((k, v)) = trimmed.split_once(':')
-            && k.trim() == "command"
-        {
-            let raw_cmd = v.trim().trim_matches(|c| c == '\'' || c == '"');
-            let picked = if let Some((_, after_snap)) = raw_cmd.split_once("$SNAP/") {
-                after_snap.split_whitespace().next().unwrap_or("")
-            } else {
-                raw_cmd.split_whitespace().next().unwrap_or("")
-            };
-            let clean = picked.trim_start_matches("./");
-            if !clean.is_empty() && !clean.starts_with("snap/hooks/") {
-                exec = Some(clean.to_owned());
+        } else if in_apps && let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if val.is_empty() {
+                current_app_block = key.to_owned();
+            } else if key == "command" {
+                let raw_cmd = val.trim_matches(|c| c == '\'' || c == '"');
+                let picked = if let Some((_, after_snap)) = raw_cmd.split_once("$SNAP/") {
+                    after_snap.split_whitespace().next().unwrap_or("")
+                } else {
+                    raw_cmd.split_whitespace().next().unwrap_or("")
+                };
+                let clean = picked.trim_start_matches("./");
+                if !clean.is_empty() && !clean.starts_with("snap/hooks/") {
+                    if name.as_deref() == Some(current_app_block.as_str()) {
+                        primary_exec = Some(clean.to_owned());
+                    } else if fallback_exec.is_none() {
+                        fallback_exec = Some(clean.to_owned());
+                    }
+                }
             }
         }
     }
 
     let name = name.ok_or_else(|| io::Error::other("missing 'name' in meta/snap.yaml"))?;
     let version = version.unwrap_or_else(|| String::from("0.0.0"));
-    let exec = exec.unwrap_or_else(|| format!("bin/{name}"));
+    let exec = primary_exec
+        .or(fallback_exec)
+        .unwrap_or_else(|| format!("bin/{name}"));
 
     Ok(PkgMeta {
         name,
@@ -284,6 +297,7 @@ fn parse_snap_yaml(yaml: &str) -> io::Result<PkgMeta> {
         exec,
         require_root: false,
         bundle_libs: false,
+        gui: false,
         host_deps: Vec::new(),
     })
 }
@@ -312,7 +326,6 @@ fn read_meta_from_image(img_file: &Path, is_snap: bool) -> io::Result<PkgMeta> {
             "missing or unreadable '{meta_file}' inside image"
         )));
     }
-
     let raw = String::from_utf8_lossy(&out.stdout);
     if is_snap {
         parse_snap_yaml(&raw)
@@ -320,7 +333,6 @@ fn read_meta_from_image(img_file: &Path, is_snap: bool) -> io::Result<PkgMeta> {
         toml::from_str(&raw).map_err(|e| io::Error::other(format!("invalid sqpkg.toml: {e}")))
     }
 }
-
 fn read_meta_from_dir(dir: &Path) -> io::Result<PkgMeta> {
     let toml_path = dir.join("sqpkg.toml");
     if toml_path.is_file() {
@@ -335,7 +347,6 @@ fn read_meta_from_dir(dir: &Path) -> io::Result<PkgMeta> {
     }
     Err(io::Error::other("missing sqpkg.toml or meta/snap.yaml"))
 }
-
 fn check_root_requirement(meta: &PkgMeta) -> io::Result<()> {
     if meta.require_root && unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::new(
@@ -348,14 +359,12 @@ fn check_root_requirement(meta: &PkgMeta) -> io::Result<()> {
     }
     Ok(())
 }
-
 fn update_symlink(target: &Path, link: &Path) -> io::Result<()> {
     if link.exists() || link.symlink_metadata().is_ok() {
         let _ = fs::remove_file(link);
     }
     symlink(target, link)
 }
-
 fn cleanup_old_revisions(paths: &Paths, app: &str, keep_rev: &str) {
     let mnt_app = paths.mnt.join(app);
     if let Ok(entries) = fs::read_dir(&mnt_app) {
@@ -559,7 +568,6 @@ fn cmd_pack(src_dir: &Path, out_file: &Path, force_bundle: bool) -> io::Result<(
     );
     Ok(())
 }
-
 fn host_snap_arch() -> &'static str {
     match env::consts::ARCH {
         "x86_64" => "amd64",
@@ -569,14 +577,12 @@ fn host_snap_arch() -> &'static str {
         other => other,
     }
 }
-
 fn fetch_from_snapcraft(snap_name: &str, dest_dir: &Path) -> io::Result<PathBuf> {
     let arch = host_snap_arch();
     let snap_slug = snap_name.trim().to_lowercase();
     let base = concat!("https://", "api.", "snapcraft.io", "/v2/snaps/info/");
     let info_url = format!("{base}{snap_slug}?fields=download");
     println!("querying Snapcraft Store for '{snap_slug}' ({arch})...");
-
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -594,13 +600,11 @@ fn fetch_from_snapcraft(snap_name: &str, dest_dir: &Path) -> io::Result<PathBuf>
                 e
             }
         })?;
-
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "snap '{snap_slug}' not found on Snapcraft Store (HTTP error)"
         )));
     }
-
     let body = String::from_utf8_lossy(&out.stdout);
     let download_url = body
         .split("\"url\":\"")
@@ -612,7 +616,6 @@ fn fetch_from_snapcraft(snap_name: &str, dest_dir: &Path) -> io::Result<PathBuf>
                 "no {arch} .snap download URL found for '{snap_slug}'"
             ))
         })?;
-
     let out_file = dest_dir.join(format!("{snap_slug}.snap"));
     println!("downloading {download_url}...");
     let ok = Command::new("curl")
@@ -621,16 +624,13 @@ fn fetch_from_snapcraft(snap_name: &str, dest_dir: &Path) -> io::Result<PathBuf>
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-
     if !ok {
         return Err(io::Error::other(format!(
             "failed to download snap from {download_url}"
         )));
     }
-
     Ok(out_file)
 }
-
 fn fetch_or_resolve(
     paths: &Paths,
     target: &str,
@@ -667,6 +667,125 @@ fn fetch_or_resolve(
     }
     Ok(out_file)
 }
+fn desktop_dir() -> PathBuf {
+    let base = env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            env::var("HOME")
+                .map(|h| PathBuf::from(h).join(".local/share"))
+                .unwrap_or_else(|_| PathBuf::from("/tmp"))
+        });
+    base.join("applications")
+}
+fn find_desktop_file(mnt_dir: &Path) -> Option<String> {
+    for candidate_dir in [mnt_dir.join("meta/gui"), mnt_dir.to_path_buf()] {
+        if let Ok(entries) = fs::read_dir(&candidate_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("desktop")
+                    && let Ok(content) = fs::read_to_string(&p)
+                {
+                    return Some(content);
+                }
+            }
+        }
+    }
+    None
+}
+fn copy_persistent_icon(mnt_dir: &Path, app_dir: &Path, hint: Option<&str>) -> Option<PathBuf> {
+    if let Some(rel) = hint {
+        let cleaned = rel
+            .trim()
+            .trim_start_matches("${SNAP}/")
+            .trim_start_matches("$SNAP/")
+            .trim_start_matches('/');
+        let src = mnt_dir.join(cleaned);
+        if src.is_file() {
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png");
+            let dest = app_dir.join(format!("icon.{ext}"));
+            if fs::copy(&src, &dest).is_ok() {
+                return Some(dest);
+            }
+        }
+    }
+    for candidate_dir in [mnt_dir.join("meta/gui"), mnt_dir.to_path_buf()] {
+        if let Ok(entries) = fs::read_dir(&candidate_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if stem == "icon" && matches!(ext, "png" | "svg" | "xpm" | "ico") {
+                    let dest = app_dir.join(format!("icon.{ext}"));
+                    if fs::copy(&p, &dest).is_ok() {
+                        return Some(dest);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+fn install_desktop_entry(paths: &Paths, meta: &PkgMeta, mnt_dir: &Path, is_snap: bool) {
+    let bundled_desktop = find_desktop_file(mnt_dir);
+    if !meta.gui && !(is_snap && bundled_desktop.is_some()) {
+        remove_desktop_entry(&meta.name);
+        return;
+    }
+    let out_dir = desktop_dir();
+    if fs::create_dir_all(&out_dir).is_err() {
+        return;
+    }
+    let bin_exec = paths.bin.join(&meta.name);
+    let app_dir = paths.apps.join(&meta.name);
+    let final_content = if let Some(raw) = bundled_desktop {
+        let mut lines = Vec::new();
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("Exec=") {
+                let args_part = rest.split_once(' ').map(|(_, a)| a).unwrap_or("");
+                if args_part.is_empty() {
+                    lines.push(format!("Exec={}", bin_exec.display()));
+                } else {
+                    lines.push(format!("Exec={} {args_part}", bin_exec.display()));
+                }
+            } else if let Some(icon_val) = line.strip_prefix("Icon=") {
+                if let Some(persisted) = copy_persistent_icon(mnt_dir, &app_dir, Some(icon_val)) {
+                    lines.push(format!("Icon={}", persisted.display()));
+                } else {
+                    lines.push(line.to_owned());
+                }
+            } else {
+                lines.push(line.to_owned());
+            }
+        }
+        lines.join("\n") + "\n"
+    } else {
+        let icon_line = copy_persistent_icon(mnt_dir, &app_dir, None)
+            .map(|p| format!("Icon={}\n", p.display()))
+            .unwrap_or_default();
+        format!(
+            "[Desktop Entry]\nType=Application\nName={}\nExec={} %U\n{}Terminal=false\n",
+            meta.name,
+            bin_exec.display(),
+            icon_line
+        )
+    };
+    let dest = out_dir.join(format!("sqpkg-{}.desktop", meta.name));
+    if fs::write(&dest, final_content).is_ok() {
+        let _ = Command::new("update-desktop-database")
+            .arg(&out_dir)
+            .status();
+    }
+}
+fn remove_desktop_entry(app: &str) {
+    let out_dir = desktop_dir();
+    let dest = out_dir.join(format!("sqpkg-{app}.desktop"));
+    if fs::remove_file(&dest).is_ok() {
+        let _ = Command::new("update-desktop-database")
+            .arg(&out_dir)
+            .status();
+    }
+}
+
 fn cmd_install(paths: &Paths, target: &str, is_snap: bool) -> io::Result<()> {
     let tmp_dl = paths.tmp.join(format!("dl-{}", std::process::id()));
     fs::create_dir_all(&tmp_dl)?;
@@ -681,11 +800,18 @@ fn cmd_install(paths: &Paths, target: &str, is_snap: bool) -> io::Result<()> {
     mount_sqpkg(&stored_img, &mnt_dir)?;
     let app_dir = paths.apps.join(&meta.name);
     fs::create_dir_all(&app_dir)?;
+    let snap_marker = app_dir.join(".snap");
+    if is_snap {
+        let _ = fs::write(&snap_marker, b"1");
+    } else {
+        let _ = fs::remove_file(&snap_marker);
+    }
     let current_link = app_dir.join("current");
     update_symlink(&mnt_dir, &current_link)?;
     let self_bin = env::current_exe()?;
     let bin_link = paths.bin.join(&meta.name);
     update_symlink(&self_bin, &bin_link)?;
+    install_desktop_entry(paths, &meta, &mnt_dir, is_snap);
     cleanup_old_revisions(paths, &meta.name, &meta.version);
     println!(
         "installed {} v{} -> {}",
@@ -695,9 +821,10 @@ fn cmd_install(paths: &Paths, target: &str, is_snap: bool) -> io::Result<()> {
     );
     Ok(())
 }
+
 fn cmd_update(paths: &Paths, target: Option<&str>) -> io::Result<()> {
     if let Some(pkg) = target {
-        let is_snap = pkg.ends_with(".snap");
+        let is_snap = pkg.ends_with(".snap") || paths.apps.join(pkg).join(".snap").is_file();
         cmd_install(paths, pkg, is_snap)?;
         return Ok(());
     }
@@ -711,8 +838,12 @@ fn cmd_update(paths: &Paths, target: Option<&str>) -> io::Result<()> {
         return Ok(());
     }
     for app in installed {
+        if app.starts_with('.') {
+            continue;
+        }
+        let is_snap = paths.apps.join(&app).join(".snap").is_file();
         println!("updating {app}...");
-        cmd_install(paths, &app, false)?;
+        cmd_install(paths, &app, is_snap)?;
     }
     Ok(())
 }
@@ -730,6 +861,29 @@ fn ensure_snapctl_shim(paths: &Paths) -> io::Result<PathBuf> {
         }
     }
     Ok(shim_dir)
+}
+
+fn build_ld_library_path(mnt_dir: &Path, orig_ld: &str) -> String {
+    let subdirs = [
+        "lib",
+        "usr/lib",
+        "lib/x86_64-linux-gnu",
+        "usr/lib/x86_64-linux-gnu",
+        "lib/i386-linux-gnu",
+        "usr/lib/i386-linux-gnu",
+        "lib32",
+        "usr/lib32",
+    ];
+    let mut parts: Vec<String> = subdirs
+        .iter()
+        .map(|sub| mnt_dir.join(sub))
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if !orig_ld.is_empty() {
+        parts.push(orig_ld.to_owned());
+    }
+    parts.join(":")
 }
 
 fn cmd_try(paths: &Paths, target: &str, is_snap: bool, app_args: &[String]) -> io::Result<()> {
@@ -770,11 +924,7 @@ fn cmd_try(paths: &Paths, target: &str, is_snap: bool, app_args: &[String]) -> i
             mnt_dir.join("bin").display(),
             mnt_dir.join("usr/bin").display()
         );
-        let new_ld = format!(
-            "{}:{}:{orig_ld}",
-            mnt_dir.join("lib").display(),
-            mnt_dir.join("usr/lib").display()
-        );
+        let new_ld = build_ld_library_path(&mnt_dir, &orig_ld);
 
         let status = Command::new(&bin_path)
             .args(app_args)
@@ -807,9 +957,13 @@ fn cmd_try(paths: &Paths, target: &str, is_snap: bool, app_args: &[String]) -> i
     let _ = fs::remove_dir_all(&sandbox);
     res
 }
+
 fn cmd_list(paths: &Paths) -> io::Result<()> {
     for entry in fs::read_dir(&paths.apps)?.flatten() {
         let app = entry.file_name().to_string_lossy().into_owned();
+        if app.starts_with('.') {
+            continue;
+        }
         let current = entry.path().join("current");
         let rev = fs::read_link(&current)
             .ok()
@@ -824,6 +978,7 @@ fn cmd_list(paths: &Paths) -> io::Result<()> {
     }
     Ok(())
 }
+
 fn cmd_remove(paths: &Paths, app: &str) -> io::Result<()> {
     let mnt_app = paths.mnt.join(app);
     if let Ok(entries) = fs::read_dir(&mnt_app) {
@@ -834,6 +989,7 @@ fn cmd_remove(paths: &Paths, app: &str) -> io::Result<()> {
     let _ = fs::remove_dir_all(&mnt_app);
     let _ = fs::remove_dir_all(paths.apps.join(app));
     let _ = fs::remove_file(paths.bin.join(app));
+    remove_desktop_entry(app);
     let prefix = format!("{app}-");
     for e in fs::read_dir(&paths.store)?.flatten() {
         if e.file_name().to_string_lossy().starts_with(&prefix) {
@@ -843,6 +999,7 @@ fn cmd_remove(paths: &Paths, app: &str) -> io::Result<()> {
     println!("removed {app}");
     Ok(())
 }
+
 fn cmd_doctor(paths: &Paths) {
     let host = detect_host_system();
     println!("Distro:          {}", host.distro);
@@ -868,6 +1025,7 @@ fn cmd_doctor(paths: &Paths) {
         );
     }
 }
+
 fn run_symlinked_app(paths: &Paths, app_name: &str, args: &[String]) -> io::Result<()> {
     let current_link = paths.apps.join(app_name).join("current");
     let target_mnt = fs::read_link(&current_link)?;
@@ -900,11 +1058,7 @@ fn run_symlinked_app(paths: &Paths, app_name: &str, args: &[String]) -> io::Resu
         target_mnt.join("bin").display(),
         target_mnt.join("usr/bin").display()
     );
-    let new_ld = format!(
-        "{}:{}:{orig_ld}",
-        target_mnt.join("lib").display(),
-        target_mnt.join("usr/lib").display()
-    );
+    let new_ld = build_ld_library_path(&target_mnt, &orig_ld);
 
     let err = Command::new(&bin_path)
         .args(args)
@@ -921,10 +1075,8 @@ fn run_symlinked_app(paths: &Paths, app_name: &str, args: &[String]) -> io::Resu
         .env("PATH", new_path)
         .env("LD_LIBRARY_PATH", new_ld)
         .exec();
-
     Err(err)
 }
-
 fn cmd_setup(paths: &Paths, shell_arg: Option<&str>) -> io::Result<()> {
     let home = env::var("HOME")
         .map(PathBuf::from)
@@ -939,7 +1091,7 @@ fn cmd_setup(paths: &Paths, shell_arg: Option<&str>) -> io::Result<()> {
     let (rc_file, export_line) = match shell_name.as_str() {
         "zsh" => (
             home.join(".zshrc"),
-            String::from("export PATH=\"$HOME/.sqpkg/bin:$PATH\""),
+            String::from(r#"export PATH="$HOME/.sqpkg/bin:$PATH""#),
         ),
         "fish" => {
             let fish_conf = home.join(".config/fish/config.fish");
@@ -950,11 +1102,11 @@ fn cmd_setup(paths: &Paths, shell_arg: Option<&str>) -> io::Result<()> {
         }
         "bash" => (
             home.join(".bashrc"),
-            String::from("export PATH=\"$HOME/.sqpkg/bin:$PATH\""),
+            String::from(r#"export PATH="$HOME/.sqpkg/bin:$PATH""#),
         ),
         "sh" | "dash" | "ash" | "ksh" | "mksh" => (
             home.join(".profile"),
-            String::from("export PATH=\"$HOME/.sqpkg/bin:$PATH\""),
+            String::from(r#"export PATH="$HOME/.sqpkg/bin:$PATH""#),
         ),
         other => {
             return Err(io::Error::new(
