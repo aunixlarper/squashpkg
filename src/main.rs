@@ -112,6 +112,13 @@ fn detect_host_system() -> HostSystem {
         ("xbps", "xbps-install -S squashfs-tools squashfuse curl")
     } else if combined.contains("freebsd") || combined.contains("illumos") {
         ("pkg", "pkg install squashfs-tools squashfuse curl")
+    } else if combined.contains("crux") {
+        ("prt-get", "prt-get depinst squashfs-tools squashfuse curl")
+    } else if combined.contains("gentoo") {
+        (
+            "emerge",
+            "emerge sys-fs/squashfs-tools sys-fs/squashfuse net-misc/curl",
+        )
     } else {
         detect_pm_from_path()
     };
@@ -135,6 +142,11 @@ fn detect_pm_from_path() -> (&'static str, &'static str) {
             "xbps-install -S squashfs-tools squashfuse curl",
         ),
         ("pkg", "pkg install squashfs-tools squashfuse curl"),
+        ("prt-get", "prt-get depinst squashfs-tools squashfuse curl"),
+        (
+            "emerge",
+            "emerge sys-fs/squashfs-tools sys-fs/squashfuse net-misc/curl",
+        ),
     ];
     for (bin, cmd) in candidates {
         if tool_exists(bin) {
@@ -458,6 +470,8 @@ fn list_host_pkg_files(pkg_manager: &str, pkg: &str) -> io::Result<Vec<PathBuf>>
         "apk" => Command::new("apk").args(["info", "-Lq", pkg]).output()?,
         "xbps" | "xbps-install" => Command::new("xbps-query").args(["-f", pkg]).output()?,
         "pkg" => Command::new("pkg").args(["info", "-lq", pkg]).output()?,
+        "prt-get" => Command::new("pkginfo").args(["-l", pkg]).output()?,
+        "emerge" => Command::new("equery").args(["files", pkg]).output()?,
         _ => {
             return Err(io::Error::other(format!(
                 "unsupported package manager '{pkg_manager}' for host_deps"
